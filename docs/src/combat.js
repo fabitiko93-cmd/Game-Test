@@ -322,7 +322,10 @@ export class CombatSystem {
     game.stealth?.onAttack(game);
     if (attack.interrupts) game.zombieSystem?.interruptAttack(target);
     const damage = (stats?.damage ?? 10) * strikeShare * (stealthStrike ? 1.65 : 1);
-    this.damageZombie(game, target, damage, stealthStrike ? "HINTERHALT" : null);
+    // Both punches produce a hit reaction. Only the finishing blow pushes
+    // the body, so the jab itself cannot move a valid target out of reach.
+    this.damageZombie(game, target, damage, stealthStrike ? "HINTERHALT" : null,
+      { knockback: attack.nextContact === attack.contacts.length });
     gainSkill(player, meleeSkill(definition), (stealthStrike ? 2.8 : 2.4) * strikeShare);
     if (weapon) weapon.condition = Math.max(0, (weapon.condition ?? 100) - 0.07);
   }
@@ -442,7 +445,7 @@ export class CombatSystem {
     target.impactX = dx / length;
     target.impactY = dy / length;
     target.hitKick = options.silent ? 0 : 1;
-    if (!options.silent) {
+    if (!options.silent && options.knockback !== false) {
       target.x += dx / length * 0.12;
       target.y += dy / length * 0.12;
     }

@@ -285,6 +285,45 @@ test("a blocked line and exhaustion defer the order without a swing, a wall at c
   assert.equal(player.combat.meleeAttack.nextContact, 1);
 });
 
+test("a pursuing zombie reaches a stationary boxer and takes both separate hits of each one-two", () => {
+  for (const fps of [15, 20, 60]) {
+    const { game, target } = meleeDuel();
+    const player = game.player;
+    player.equipment.mainHand = null;
+    Object.assign(target, { y: 13, attack: null, attackWindup: 0, attackCooldown: 0,
+      sightMemory: { visible: true, recognition: 1 }, lastSeen: { x: 10, y: 10 }, target: { x: 10, y: 10 } });
+    game.random = () => .86;
+    const hp = target.hp;
+    game.primaryAction();
+    const hits = [];
+    for (let frame = 0; frame < 8 * fps && hits.length < 4; frame++) {
+      const before = target.hp;
+      game.update(1 / fps);
+      if (target.hp < before) hits.push([player.combat.meleeAttack.sequence, before - target.hp]);
+      assert.equal(player.x, 10);
+      assert.equal(player.y, 10);
+    }
+    assert.deepEqual(hits, [[1, 5], [1, 5], [2, 5], [2, 5]], fps + " FPS");
+    assert.equal(target.hp, hp - 20);
+  }
+});
+
+test("a jab leaves the target in place, but the cross still misses if the target steps out", () => {
+  for (const moves of [true, false]) {
+    const { game, target, player } = meleeTarget(10.85);
+    player.equipment.mainHand = null;
+    game.doubleTapWorld(1, 1);
+    advanceTo(game, .2);
+    assert.equal(target.hp, 295);
+    assert.equal(target.y, 10.85);
+    assert.ok(target.hitKick > 0);
+    if (moves) target.y = 11;
+    advanceTo(game, .6);
+    assert.equal(target.hp, moves ? 295 : 290);
+    assert.ok(Math.abs(target.y - (moves ? 11 : 10.97)) < 1e-6);
+  }
+});
+
 test("walking away defers a new attack, stopping resumes it, and sprinting disengages for good", () => {
   const { game, target, player, pointAt } = meleeTarget(11.25);
   game.doubleTapWorld(1, 1);

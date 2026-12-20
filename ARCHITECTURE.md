@@ -63,6 +63,8 @@ innerhalb der vorhandenen Abklingzeit. `player-models.js` bindet die fertige
 Bewegung für das jeweilige Rig beim ersten Faustangriff.
 `combat.js` prüft Jab und Cross zu ihren jeweiligen Kontaktzeiten. Jeder
 Schlag erhält die Hälfte des Grundschadens sowie eine eigene Trefferprüfung.
+Beide Treffer lösen eine sichtbare Reaktion aus. Erst ein treffender Cross
+verschiebt den Gegner, damit der Jab ihn nicht aus der Reichweite stößt.
 
 `kit-stance.js` liefert die aktive Grundhaltung aller modellierten Schusswaffen:
 Quaternius UAL für Pistolen, Originalclips für die kurze Ithaca, KayKit für

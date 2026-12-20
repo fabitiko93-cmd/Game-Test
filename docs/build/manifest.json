@@ -1,6 +1,6 @@
 {
-  "id": "ea3308237fa3b6582a40",
-  "script": "build/main-O6WMGPXI.js",
+  "id": "b7a66c8cddc30b03ce28",
+  "script": "build/main-N22BVMQL.js",
   "style": "build/style-KZVNU75A.css",
   "precache": [
     "assets/clothing/README.md",
@@ -311,7 +311,7 @@
     "build/assets/vector-icon-DX6NJN2U.svg",
     "build/chunks/animation-workshop-H5WUJKYF.js",
     "build/chunks/chunk-VXXQRJS6.js",
-    "build/main-O6WMGPXI.js",
+    "build/main-N22BVMQL.js",
     "build/style-KZVNU75A.css",
     "index.html",
     "manifest.webmanifest"
