@@ -27,7 +27,7 @@ function fixture() {
     input: { keyboardMovement: () => ({ magnitude: 0 }) }, player: createPlayer({ background: "burglar" }),
     navigator: new Navigator(), stealth: new StealthSystem(), combat: new CombatSystem(), zombies: [],
     started: true, paused: false, dead: false, minutes: GAME.startMinutes, elapsed: 0, mission: 0,
-    survivorCount: 1, migrationTimer: GAME.migrationSeconds, stepTimer: 0, combatPathTick: 0,
+    survivorCount: 1, migrationTimer: GAME.migrationSeconds, stepTimer: 0,
     audio: null, holdBlocked: false, saveStore: { write: state => { saved = structuredClone(state); saves++; return true; },
       read: () => structuredClone(saved) } });
   g.player.inventory = []; g.player.equipment = Object.fromEntries(Object.keys(g.player.equipment).map(k => [k, null]));
@@ -65,14 +65,19 @@ function fixture() {
   const { g } = fixture();
   g.setDestination({ x: 10, y: 36 });
   const manualPath = structuredClone(g.player.navigation.path);
-  g.approachCombatTarget({ x: 18, y: 36 }, 1);
-  assert.deepEqual(g.player.navigation.path, manualPath, "manual movement takes priority over combat following");
+  const enemy = { id: "far", x: 18, y: 36, state: "idle" };
+  g.zombies.push(enemy);
+  g.renderer.pick = () => ({ kind: "zombie", id: enemy.id, ref: enemy });
+  g.doubleTapWorld(0, 0);
+  assert.equal(g.player.combat.meleeOrder.targetId, enemy.id);
+  assert.deepEqual(g.player.navigation.path, manualPath, "the attack order leaves the manual path alone");
   g.elapsed = 2;
-  g.approachCombatTarget({ x: 18, y: 36 }, 1);
+  g.combat.update(g, .05);
   assert.deepEqual(g.player.navigation.path, manualPath, "manual routes are never overridden by a timer");
   g.clearNavigation();
-  g.approachCombatTarget({ x: 18, y: 36 }, 1);
-  assert.equal(g.player.navigation.source, "combat");
+  g.combat.update(g, .05);
+  assert.equal(g.player.navigation.source, null, "stopping does not start pursuit");
+  assert.equal(g.player.combat.meleeAttack, null);
   g.input.keyboardMovement = () => ({ magnitude: 1, x: 1, y: 0, run: false });
   const { x, y } = g.player;
   g.updateMovement(.05);

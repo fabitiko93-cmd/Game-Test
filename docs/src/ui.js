@@ -51,7 +51,7 @@ export class GameUI {
       "awareness-state", "noise-state", "cover-fill", "cover-state", "location", "clock", "message", "target-label",
       "enemy-target", "enemy-state", "enemy-name", "enemy-hp-fill", "aim-meter", "aim-fill", "ammo-label",
       "execute-button", "execute-label", "execute-hint",
-      "action-button", "action-label", "attack-button", "stance-button", "stance-label", "reload-button", "fire-mode-button",
+      "action-button", "action-label", "attack-button", "retreat-button", "stance-button", "stance-label", "reload-button", "fire-mode-button",
       "mission-button", "mission-indicator", "status-button", "inventory-button", "inventory-count", "character-button",
       "recenter-button", "pause-button", "quickbar", "debug-stats",
       "zoom-in-button", "zoom-out-button", "zoom-label",
@@ -278,7 +278,17 @@ export class GameUI {
   updateAction(player, game) {
     this.contextInfo = null;
     const weapon = activeWeapon(player);
-    const firearmTarget = itemDefinition(weapon)?.weaponKind === "firearm" && player.combat.enabled && game.combat.target(game);
+    const target = player.combat.enabled && game.combat.target(game);
+    const firearmTarget = itemDefinition(weapon)?.weaponKind === "firearm" && target;
+    const melee = game.combat.meleeContext(game, target);
+    const meleeAttack = game.combat.activeMelee(game);
+    const readyRetreat = Boolean(meleeAttack && meleeAttack.elapsed < meleeAttack.releaseAt);
+    this.el.action_button.classList.toggle("melee-ready", Boolean(melee));
+    if (melee) this.el.action_button.setAttribute("aria-pressed", String(Boolean(player.combat.meleeOrder)));
+    else this.el.action_button.removeAttribute("aria-pressed");
+    this.el.retreat_button.classList.toggle("hidden", !game.combat.canRetreat(game, melee));
+    this.el.retreat_button.classList.toggle("ready", readyRetreat);
+    this.el.retreat_button.setAttribute("aria-pressed", String(Boolean(meleeAttack?.retreatQueued || player.combat.retreat)));
     if (firearmTarget) {
       this.el.action_button.classList.add("fire-ready");
       this.el.action_button.classList.toggle("ready", player.combat.aim > 0.72);
@@ -288,6 +298,14 @@ export class GameUI {
       return;
     }
     this.el.action_button.classList.remove("fire-ready");
+    if (melee) {
+      const active = Boolean(player.combat.meleeOrder);
+      this.el.action_button.classList.toggle("ready", !active && !game.combat.meleeWait(game, melee));
+      this.el.action_button.querySelector("span").textContent = active ? "■" : "⚔";
+      this.el.action_label.textContent = active ? "STOPP" : "ANGREIFEN";
+      this.el.target_label.classList.remove("show");
+      return;
+    }
     this.el.action_button.querySelector("span").textContent = "✦";
     const context = game.contextObject();
     const selected = game.selectedObject();
@@ -319,12 +337,15 @@ export class GameUI {
       search: "SUCHT",
       chase: "VERFOLGT DICH",
     };
-    this.el.enemy_state.textContent = stateNames[enemy.state] || "ZIEL";
+    this.el.enemy_state.textContent = enemy.attackWindup > 0 ? "HOLT AUS"
+      : enemy.attack ? "ERHOLT SICH" : stateNames[enemy.state] || "ZIEL";
     this.el.enemy_name.textContent = enemy.name || "INFIZIERTER";
     this.el.enemy_hp_fill.style.width = `${Math.max(0, enemy.hp / enemy.maxHp * 100)}%`;
     const weapon = activeWeapon(player);
     const firearm = itemDefinition(weapon)?.weaponKind === "firearm";
-    this.el.ammo_label.textContent = firearm ? ammoLabel(weapon) : "";
+    const melee = player.combat.meleeOrder && game.combat.meleeContext(game, enemy);
+    this.el.ammo_label.textContent = firearm ? ammoLabel(weapon)
+      : melee ? game.combat.meleeWait(game, melee) || "BEREIT" : "";
     this.el.aim_meter.classList.toggle("hidden", !firearm);
     this.el.aim_fill.style.width = `${(player.combat.aim || 0) * 100}%`;
 

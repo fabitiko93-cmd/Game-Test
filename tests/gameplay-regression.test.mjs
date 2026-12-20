@@ -6,7 +6,11 @@ import { CoverMap } from "../docs/src/cover.js";
 import { createPlayer, totalBleeding, updateCharacter, woundTreatmentOptions } from "../docs/src/character.js";
 import { CombatSystem } from "../docs/src/combat.js";
 import { StealthSystem } from "../docs/src/stealth.js";
-import { createZombie, ZombieSystem } from "../docs/src/ai.js";
+import { createZombie, ZombieSystem, ZOMBIE_ATTACK } from "../docs/src/ai.js";
+import { PlayerVisibility } from "../docs/src/player-visibility.js";
+import { RETREAT_DISTANCE, RETREAT_SKILL } from "../docs/src/melee-attacks.js";
+import { PLAYER_BODY_RADIUS } from "../docs/src/world-scale.js";
+import { zombieBodyRadius } from "../docs/src/zombie-collision.js";
 import { Navigator } from "../docs/src/navigation.js";
 import { addItem, createItem, equipItem } from "../docs/src/inventory.js";
 import { canInteract } from "../docs/src/interaction.js";
@@ -142,36 +146,366 @@ test("loot cannot be reached through a wall or a closed intervening door", () =>
   assert.equal(canInteract(world, player, loot), true);
 });
 
-function executionFixture() {
+function executionFixture(targetY = 11.15) {
   const { game, world, messages } = fixture();
   Object.assign(game.player, { x: 10, y: 10, stance: "sneak" });
   world.addObject("bush", 10, 10, { cover: .74 });
   const knife = createItem("kitchen_knife"); addItem(game.player, knife); equipItem(game.player, knife.id);
-  const target = createZombie(10, 11.15);
+  const target = createZombie(10, targetY);
   Object.assign(target, { facingX: 0, facingY: 1, state: "search", sightMemory: { visible: false } });
   game.zombies.push(target); game.combat.selectTarget(game, target); game.stealth.refresh(game);
   return { game, world, target, messages };
 }
 
+function beginSwing(game) {
+  game.player.combat.enabled = true;
+  game.primaryAction();
+  const attack = game.combat.activeMelee(game);
+  assert.ok(attack);
+  return attack;
+}
+
+function meleeDuel(background = "citizen") {
+  const { game, world } = fixture();
+  game.player = createPlayer({ background });
+  Object.assign(game.player, { x: 10, y: 10 });
+  const hammer = createItem("claw_hammer");
+  addItem(game.player, hammer); equipItem(game.player, hammer.id);
+  const target = createZombie(10, 10.76);
+  Object.assign(target, { state: "chase", stateTimer: 1.1, awareness: 1, facingX: 0, facingY: -1 });
+  game.zombies.push(target);
+  Object.assign(game, { aiAccumulator: 0, lastAiResult: {}, playerVisibility: new PlayerVisibility(),
+    migrationTimer: 90, autosaveTick: 0 });
+  game.playerVisibility.update(game.player);
+  game.combat.selectTarget(game, target);
+  game.player.combat.enabled = true;
+  game.zombieSystem.updateAttack(target, game, 1);
+  return { game, world, target };
+}
+
+function advanceTo(game, time, fps = 60) {
+  while (game.elapsed < time - 1e-8) game.update(Math.min(1 / fps, time - game.elapsed));
+}
+
+// Keep the opponent still so that only player commands can close the gap.
+function meleeTarget(y = 10.6) {
+  const { game, target } = meleeDuel();
+  game.combat.end(game);
+  Object.assign(target, { y, hp: 300, maxHp: 300, attack: null, attackWindup: 0 });
+  game.zombieSystem.update = () => ({ nearbyUndetected: false });
+  const pointAt = enemy => {
+    game.renderer.pick = () => enemy ? { kind: "zombie", id: enemy.id, ref: enemy } : null;
+  };
+  game.renderer.screenToWorld = (x, y) => ({ x, y });
+  pointAt(target);
+  return { game, target, pointAt, player: game.player };
+}
+
+test("warmode and single selection are passive, double tap waits for the player's own approach", () => {
+  const { game, player, target, pointAt } = meleeTarget(13);
+  game.combat.toggle(game);
+  assert.equal(player.combat.targetId, null);
+  game.tapWorld(1, 1);
+  assert.equal(player.combat.targetId, target.id);
+  target.y = 10.65;
+  advanceTo(game, .25);
+  assert.equal(player.combat.meleeAttack, null);
+  target.y = 13;
+  game.doubleTapWorld(1, 1);
+  advanceTo(game, 2);
+  assert.equal(player.y, 10);
+  assert.equal(player.combat.meleeAttack, null);
+  assert.equal(player.stamina, 100);
+  assert.equal(game.world.noises.filter(noise => noise.type === "melee").length, 0);
+  pointAt(null);
+  game.tapWorld(10, 12.35);
+  while (game.elapsed < 6 && !player.combat.meleeAttack) game.update(.05);
+  assert.ok(player.combat.meleeAttack);
+  assert.ok(target.y - player.y <= 1.05);
+  assert.ok(player.moving, "the attack starts while closing, without waiting for the manual movement timer");
+  assert.deepEqual(player.navigation.destination, { x: 10, y: 12.35 });
+  advanceTo(game, 7);
+  assert.ok(Math.abs(player.y - 12.35) < .003);
+  assert.ok(target.hp < 300);
+  target.y = 17;
+  const count = player.combat.meleeAttack.sequence;
+  advanceTo(game, 10);
+  assert.equal(player.combat.meleeAttack.sequence, count);
+  assert.ok(Math.abs(player.y - 12.35) < .003);
+  assert.equal(player.navigation.path.length, 0);
+  target.y = 13;
+  game.update(.05);
+  assert.equal(player.combat.meleeAttack.sequence, count + 1);
+});
+
+test("one order repeats on the weapon clock, and a double tap cannot skip recovery or spend twice", () => {
+  for (const fps of [15, 20, 60]) {
+    const { game, player, target } = meleeTarget();
+    game.doubleTapWorld(1, 1);
+    const first = player.combat.meleeAttack;
+    game.doubleTapWorld(1, 1);
+    assert.equal(player.combat.meleeAttack, first);
+    assert.equal(player.stamina, 95.5);
+    advanceTo(game, 2.3, fps);
+    assert.equal(player.combat.meleeAttack.sequence, 3);
+    assert.ok(Math.abs(player.combat.meleeAttack.startedAt - 2.16) < 1e-7);
+    assert.equal(target.hp, 300 - 56);
+    game.primaryAction();
+    assert.equal(player.combat.meleeOrder, null);
+    assert.equal(player.combat.targetId, target.id);
+    advanceTo(game, 4, fps);
+    assert.equal(target.hp, 300 - 56);
+    game.primaryAction();
+    assert.equal(player.combat.meleeAttack.sequence, 4);
+    game.combat.toggle(game);
+    advanceTo(game, 6, fps);
+    assert.equal(player.combat.meleeOrder, null);
+    assert.equal(target.hp, 300 - 56);
+  }
+});
+
+test("a blocked line and exhaustion defer the order without a swing, a wall at contact still spoils the hit", () => {
+  const { game, player, target } = meleeTarget();
+  let clear = false;
+  game.world.hasLineOfSight = () => clear;
+  game.doubleTapWorld(1, 1);
+  advanceTo(game, .5);
+  assert.equal(player.combat.meleeAttack, null);
+  assert.equal(player.stamina, 100);
+  clear = true;
+  player.stamina = 0;
+  advanceTo(game, .7);
+  assert.equal(player.combat.meleeAttack, null);
+  advanceTo(game, 1);
+  assert.ok(player.combat.meleeAttack);
+  clear = false;
+  advanceTo(game, 3);
+  assert.equal(target.hp, 300);
+  assert.equal(player.combat.meleeAttack.sequence, 1);
+  assert.equal(player.combat.meleeAttack.nextContact, 1);
+});
+
+test("a pursuing zombie reaches a stationary boxer and takes both separate hits of each one-two", () => {
+  for (const fps of [15, 20, 60]) {
+    const { game, target } = meleeDuel();
+    const player = game.player;
+    player.equipment.mainHand = null;
+    Object.assign(target, { y: 13, attack: null, attackWindup: 0, attackCooldown: 0,
+      sightMemory: { visible: true, recognition: 1 }, lastSeen: { x: 10, y: 10 }, target: { x: 10, y: 10 } });
+    game.random = () => .86;
+    const hp = target.hp;
+    game.primaryAction();
+    const hits = [];
+    for (let frame = 0; frame < 8 * fps && hits.length < 4; frame++) {
+      const before = target.hp;
+      game.update(1 / fps);
+      if (target.hp < before) hits.push([player.combat.meleeAttack.sequence, before - target.hp]);
+      assert.equal(player.x, 10);
+      assert.equal(player.y, 10);
+    }
+    assert.deepEqual(hits, [[1, 5], [1, 5], [2, 5], [2, 5]], fps + " FPS");
+    assert.equal(target.hp, hp - 20);
+  }
+});
+
+test("a jab leaves the target in place, but the cross still misses if the target steps out", () => {
+  for (const moves of [true, false]) {
+    const { game, target, player } = meleeTarget(10.85);
+    player.equipment.mainHand = null;
+    game.doubleTapWorld(1, 1);
+    advanceTo(game, .2);
+    assert.equal(target.hp, 295);
+    assert.equal(target.y, 10.85);
+    assert.ok(target.hitKick > 0);
+    if (moves) target.y = 11;
+    advanceTo(game, .6);
+    assert.equal(target.hp, moves ? 295 : 290);
+    assert.ok(Math.abs(target.y - (moves ? 11 : 10.97)) < 1e-6);
+  }
+});
+
+test("walking away defers a new attack, stopping resumes it, and sprinting disengages for good", () => {
+  const { game, target, player, pointAt } = meleeTarget(11.25);
+  game.doubleTapWorld(1, 1);
+  pointAt(null);
+  game.tapWorld(10, 9.7);
+  target.y = 10.55;
+  game.update(.05);
+  assert.ok(player.y < 10 && player.facingY > .99);
+  assert.equal(player.combat.meleeAttack, null);
+  advanceTo(game, .8);
+  assert.ok(player.combat.meleeAttack);
+  game.doubleTapWorld(10, 8);
+  advanceTo(game, 3);
+  assert.equal(player.combat.meleeOrder, null);
+  target.y = player.y + .6;
+  advanceTo(game, 5);
+  assert.equal(player.combat.meleeAttack.sequence, 1);
+});
+
+test("selection, retargeting and target death never redirect a pending contact to a bystander", () => {
+  const { game, player, target, pointAt } = meleeTarget();
+  const next = createZombie(10.6, 10), other = createZombie(10, 9.4);
+  game.zombies.push(next, other);
+  game.doubleTapWorld(1, 1);
+  advanceTo(game, .35);
+  pointAt(next);
+  game.tapWorld(1, 1);
+  assert.equal(player.combat.meleeOrder, null);
+  assert.equal(player.combat.meleeAttack.cancelled, true);
+  game.doubleTapWorld(1, 1);
+  assert.equal(player.combat.meleeOrder.targetId, next.id);
+  assert.equal(player.combat.meleeAttack.sequence, 1);
+  next.hp = 1;
+  advanceTo(game, 4);
+  assert.equal(next.removed, true);
+  assert.equal(target.hp, 300);
+  assert.equal(other.hp, other.maxHp);
+  assert.equal(player.combat.targetId, null);
+  assert.equal(player.combat.meleeOrder, null);
+  assert.equal(player.combat.enabled, false);
+});
+
+test("a waiting order is cleared by a menu, weapon change, lost target or keyboard sprint", () => {
+  for (const action of ["menu", "swap", "lost", "sprint"]) {
+    const { game, target, player } = meleeTarget(12);
+    game.doubleTapWorld(1, 1);
+    if (action === "menu") game.ui.hasBlockingPanel = () => true;
+    if (action === "swap") player.equipment.mainHand = null;
+    if (action === "lost") target.y = 30;
+    if (action === "sprint") game.input.keyboardMovement = () => ({ magnitude: 1, x: 1, y: 0, run: true });
+    game.update(.05);
+    assert.equal(player.combat.meleeOrder, null, action);
+    game.ui.hasBlockingPanel = () => false;
+    game.input.keyboardMovement = () => ({ magnitude: 0 });
+    target.y = 10.55;
+    advanceTo(game, 2);
+    assert.equal(target.hp, 300, action);
+  }
+});
+
+test("guard applies only against the ordered frontal attacker after release, and never moves the player", () => {
+  const { game, player, target } = meleeTarget();
+  player.skills.blunt = 100;
+  game.random = () => .20;
+  game.doubleTapWorld(1, 1);
+  assert.equal(game.combat.tryGuard(game, target), false);
+  advanceTo(game, .7);
+  assert.equal(game.combat.tryGuard(game, { ...target, id: "another" }), false);
+  player.facingY = -1;
+  assert.equal(game.combat.tryGuard(game, target), false);
+  player.facingY = 1;
+  for (const [skill, stamina, pain] of [[7, 100, 0], [100, 10, 0], [100, 100, 60]]) {
+    player.skills.blunt = skill;
+    Object.assign(player, { stamina, pain });
+    assert.equal(game.combat.tryGuard(game, target), false);
+  }
+  Object.assign(player, { stamina: 100, pain: 0 });
+  game.onZombieAttack(target);
+  assert.deepEqual([player.x, player.y, player.hp, player.wounds.length], [10, 10, 100, 0]);
+  assert.equal(player.navigation.path.length, 0);
+});
+
+test("hammer contact and zombie contact follow the same clock at 15, 20 and 60 FPS", () => {
+  for (const fps of [15, 20, 60]) {
+    for (const [background, attackAt, order] of [
+      ["citizen", .30, ["zombie", "hammer"]],
+      ["handyman", .30, ["hammer"]],
+      ["citizen", .25, ["zombie", "hammer"]],
+    ]) {
+      const { game, target } = meleeDuel(background);
+      const events = [];
+      game.onZombieAttack = () => events.push(["zombie", game.elapsed]);
+      const damageZombie = game.combat.damageZombie.bind(game.combat);
+      game.combat.damageZombie = (...args) => { events.push(["hammer", game.elapsed]); damageZombie(...args); };
+      game.random = () => .999;
+      advanceTo(game, attackAt, fps);
+      assert.equal(game.combat.activeMelee(game), null);
+      assert.equal(game.player.y, 10, "selecting a target does not advance the player");
+      const stamina = game.player.stamina, skill = game.player.skills.blunt, hp = target.hp;
+      const attack = beginSwing(game);
+      assert.equal(game.player.stamina, stamina - 4.5);
+      advanceTo(game, 1, fps);
+      assert.deepEqual(events.map(event => event[0]), order, `${background} at ${fps} FPS`);
+      for (const [actor, time] of events) {
+        assert.ok(Math.abs(time - (actor === "zombie" ? ZOMBIE_ATTACK.windup : attackAt + attack.contacts[0])) < 1e-7);
+      }
+      assert.equal(target.hp, hp - 28);
+      assert.ok(game.player.skills.blunt > skill + 1.5);
+      assert.equal(game.combat.canRetreat(game), background === "handyman");
+    }
+  }
+});
+
+test("walking during windup keeps the hit while an early sprint aborts and escapes the zombie arc", () => {
+  const walking = meleeDuel(), { game, target } = walking;
+  const attack = beginSwing(game), hp = target.hp;
+  assert.ok(game.setDestination({ x: 9.55, y: 10 }));
+  advanceTo(game, .2);
+  assert.ok(game.player.x < 10);
+  assert.ok(game.player.facingY > .85, "the player keeps looking toward the selected zombie");
+  advanceTo(game, .51);
+  assert.equal(attack.cancelled, false);
+  assert.equal(target.hp, hp - 28);
+
+  const sprint = meleeDuel(), sprintGame = sprint.game;
+  const cancelled = beginSwing(sprintGame);
+  const initialHp = sprintGame.player.hp, zombieHp = sprint.target.hp;
+  assert.ok(sprintGame.setDestination({ x: 10, y: 8 }, { run: true }));
+  advanceTo(sprintGame, .8);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(sprintGame.player.running, true);
+  assert.equal(sprintGame.player.hp, initialHp);
+  assert.equal(sprint.target.hp, zombieHp);
+});
+
+test("an earned retreat is one collision-limited step and a new ground command supersedes it", () => {
+  for (const mode of ["open", "wall", "zombie", "manual"]) {
+    const { game, world } = meleeDuel("handyman");
+    assert.equal(game.combat.canRetreat(game), false, "skill 29 does not grant a queued retreat");
+    game.player.skills.blunt = RETREAT_SKILL;
+    const attack = beginSwing(game);
+    assert.equal(game.combat.queueRetreat(game).ok, true);
+    if (mode === "wall") world.addObject("wall", 10, 9.66, { solid: true, footprint: { x: .6, y: .04 } });
+    const other = mode === "zombie" ? createZombie(10, 9.55) : null;
+    if (other) {
+      Object.assign(other, { state: "suspicious", awareness: .4, stateTimer: 5 });
+      game.zombies.push(other);
+    }
+    advanceTo(game, attack.releaseAt - .02);
+    assert.equal(game.player.y, 10);
+    if (mode === "manual") assert.ok(game.setDestination({ x: 9.7, y: 10 }));
+    advanceTo(game, 1.25);
+    const travelled = 10 - game.player.y;
+    assert.equal(game.player.combat.retreat, null);
+    if (mode === "open") assert.ok(Math.abs(travelled - RETREAT_DISTANCE) < 1e-6);
+    if (mode === "manual") assert.ok(travelled < 1e-6 && game.player.x < 10);
+    if (mode === "wall") assert.ok(travelled > 0 && travelled < RETREAT_DISTANCE && world.isWalkable(10, game.player.y, PLAYER_BODY_RADIUS));
+    if (other) assert.ok(travelled < RETREAT_DISTANCE
+      && Math.hypot(other.x - game.player.x, other.y - game.player.y) >= PLAYER_BODY_RADIUS + zombieBodyRadius(other) - 1e-6);
+  }
+});
+
 test("the ready execution kills immediately at the advertised range and cancels a pending normal swing", () => {
-  const { game, target } = executionFixture();
-  Object.assign(game.player.combat, { enabled: true, pendingAttack: .001, pendingTargetId: target.id });
+  const { game, target } = executionFixture(11);
+  const attack = beginSwing(game);
+  target.y = 11.15; // Inside execution reach, outside normal knife reach.
   const context = game.stealth.executionContext(game), hp = game.player.hp;
   assert.equal(context.label, "AUSSCHALTEN"); assert.equal(context.ready, true);
   game.executeAction();
   assert.equal(target.removed, true);
-  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.player.combat.enabled, false); assert.equal(attack.cancelled, true);
   game.combat.update(game, .1); game.zombieSystem.update(game, .1);
   assert.equal(game.player.hp, hp);
 });
 
 test("execution approach can be cancelled by a new manual destination", () => {
-  const { game, world, target } = executionFixture();
+  const { game, world, target } = executionFixture(11);
+  const attack = beginSwing(game);
   world.addObject("bush", 10, 8.5, { cover: .74 }); game.player.y = 8.5; game.stealth.refresh(game);
-  Object.assign(game.player.combat, { enabled: true, pendingAttack: .001, pendingTargetId: target.id });
   assert.equal(game.stealth.executionContext(game).label, "ANSCHLEICHEN");
   assert.equal(game.stealth.executionAction(game), true);
-  assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(attack.cancelled, true);
   assert.equal(game.player.navigation.source, "execution");
   game.setDestination({ x: 9, y: 8.5 });
   assert.equal(game.player.stealthState.execution, null);
@@ -200,10 +534,10 @@ test("automatic approach stays put when reaching the target's back would lose hi
   const { game, target, messages } = executionFixture(), start = { x: game.player.x, y: game.player.y };
   target.y = 10.8; target.facingY = -1;
   game.setDestination({ x: 9, y: 10 });
-  Object.assign(game.player.combat, { enabled: true, pendingAttack: .001, pendingTargetId: target.id });
+  const attack = beginSwing(game);
   assert.equal(game.stealth.executionAction(game), false);
   assert.equal(game.player.navigation.path.length, 0); assert.equal(game.player.stealthState.execution, null);
-  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.player.combat.enabled, false); assert.equal(attack.cancelled, true);
   assert.deepEqual({ x: game.player.x, y: game.player.y }, start);
   assert.ok(messages.some(message => message.includes("WEG")));
 });
@@ -338,41 +672,44 @@ test("the cross can hit after a missed jab and is cancelled when the player equi
   for (const equipBetweenStrikes of [false, true]) {
     const { game, messages } = fixture();
     Object.assign(game.player, { x: 10, y: 10 });
-    const target = createZombie(10, 10.6);
+    const target = createZombie(10, 10.8);
     target.state = "chase";
     game.zombies.push(target);
     Object.assign(game.player.combat, { enabled: true, targetId: target.id });
     const initialHp = target.hp;
-    game.random = () => 1;
-    game.combat.update(game, .01);
-    game.combat.update(game, .19);
+    const attack = beginSwing(game);
+    target.y = 10.95; // Out of reach after windup, before the jab.
+    game.elapsed = .2;
+    game.combat.update(game, .2);
     assert.equal(target.hp, initialHp);
-    assert.ok(messages.includes("Verfehlt"));
+    assert.ok(messages.includes("HIEB GEHT INS LEERE"));
+    target.y = 10.6;
     if (equipBetweenStrikes) {
       const knife = createItem("kitchen_knife");
       addItem(game.player, knife);
       equipItem(game.player, knife.id);
     }
-    game.random = () => .25;
+    game.elapsed = .6;
     game.combat.update(game, .4);
-    assert.equal(game.player.combat.pendingAttack, 0);
+    assert.equal(attack.cancelled, equipBetweenStrikes);
+    assert.equal(attack.nextContact, equipBetweenStrikes ? 1 : 2);
     assert.equal(target.hp < initialHp, !equipBetweenStrikes);
   }
 });
 
 test("combat ends on a kill or lost pursuit and does not attack a later selected zombie", () => {
-  const { game, target } = executionFixture();
-  Object.assign(game.player.combat, { enabled: true, pendingAttack: .1, pendingTargetId: target.id });
+  const { game, target } = executionFixture(11);
+  const attack = beginSwing(game);
   game.killZombie(target);
-  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.player.combat.enabled, false); assert.equal(attack.cancelled, true);
   const next = createZombie(10, 10.8); game.zombies.push(next); game.combat.selectTarget(game, next);
   game.combat.update(game, .2);
-  assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.combat.activeMelee(game), null);
   next.state = "chase"; game.player.combat.enabled = true; game.player.combat.hadPursuit = false;
   game.combat.update(game, .01);
   next.state = "search"; next.sightMemory = { visible: false };
   game.combat.update(game, .05);
-  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.player.combat.enabled, false); assert.equal(game.combat.activeMelee(game), null);
 });
 
 test("arriving at a manual retreat does not restart a normal attack before perception catches up", () => {
@@ -380,7 +717,7 @@ test("arriving at a manual retreat does not restart a normal attack before perce
   target.state = "chase"; target.sightMemory = { visible: true }; game.player.combat.enabled = true;
   game.setDestination({ x: 9.85, y: 10 }); runMovement(game);
   game.combat.update(game, .01);
-  assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.combat.activeMelee(game), null);
   target.state = "search"; target.sightMemory.visible = false;
   game.combat.update(game, .01);
   assert.equal(game.player.combat.enabled, false);
@@ -417,13 +754,15 @@ test("an improvised dressing can be replaced without consuming material for stal
 });
 
 test("loading an existing save clears stale attack intent and recalculates clean dressing effects", () => {
-  const { game, target } = executionFixture();
-  Object.assign(game.player.combat, { enabled: true, pendingAttack: .1, pendingTargetId: target.id });
+  const { game, target } = executionFixture(11);
+  beginSwing(game);
   game.player.wounds = [{ id: "saved", type: "scratch", ageMinutes: 0, bleed: .026, bandaged: true }];
   game.player.bleeding = .026 * .08;
   const saved = game.serialize(); game.saveStore = { read: () => structuredClone(saved) };
+  assert.equal("meleeOrder" in saved.player.combat, false);
   assert.equal(game.load(), true);
-  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.pendingAttack, 0);
+  assert.equal(game.player.combat.meleeOrder, null);
+  assert.equal(game.player.combat.enabled, false); assert.equal(game.player.combat.meleeAttack, null);
   assert.equal(game.player.combat.targetId, target.id);
   assert.equal(game.player.bleeding, 0); assert.equal(game.player.wounds[0].id, "saved");
 });

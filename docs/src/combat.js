@@ -7,23 +7,23 @@ import { behindTarget } from "./perception.js";
 import { clamp, distance, vibrate } from "./util.js";
 import { executionBlockReason, STEALTH_RULES } from "./stealth.js";
 import { playerCanSee } from "./player-visibility.js";
-import { meleeAttack } from './melee-attacks.js';
-
-// Contact times in the 1–2 clip played across the existing 1.2 s cooldown.
-const UNARMED_CONTACT = { jab: 0.18, cross: 0.56 };
-
-function clearPendingMelee(combat) {
-  combat.pendingAttack = 0;
-  combat.pendingTargetId = null;
-  combat.pendingUnarmedStrike = null;
-  combat.pendingWeaponId = null;
-}
+import { CONTACT_EPSILON, RETREAT_DISTANCE, RETREAT_SKILL, inStrikeArc, meleeAttack, meleeTiming } from './melee-attacks.js';
 
 function cancelMelee(combat) {
-  clearPendingMelee(combat);
+  combat.meleeOrder = null;
+  combat.retreat = null;
   combat.attackTimer = 0;
-  if (combat.meleeAttack) combat.meleeAttack.cancelled = true;
+  if (combat.meleeAttack) {
+    combat.meleeAttack.cancelled = true;
+    combat.meleeAttack.retreatQueued = false;
+  }
 }
+
+const meleeSkill = definition => definition?.skill || "blunt";
+const meleeCost = definition => definition?.staminaCost ?? (definition?.hands === 2 ? 6.5 : 3.5);
+const meleeReach = stats => stats?.range ?? .88;
+const matchesMelee = (command, target, weapon) =>
+  command.targetId === target?.id && command.weaponId === (weapon?.id ?? null);
 
 export class CombatSystem {
   target(game) {
@@ -31,26 +31,29 @@ export class CombatSystem {
   }
 
   selectTarget(game, zombie) {
-    if (zombie && !playerCanSee(game, zombie)) return;
+    if (zombie && (zombie.removed || !playerCanSee(game, zombie))) return false;
     this.stopFiring(game);
-    if (game.player.combat.targetId !== zombie?.id) cancelMelee(game.player.combat);
+    if (game.player.combat.targetId !== zombie?.id) {
+      cancelMelee(game.player.combat);
+      game.player.combat.hadPursuit = false;
+    }
     game.player.combat.targetId = zombie?.id || null;
     game.player.combat.waitingForTarget = false;
     game.renderer.selectedId = zombie?.id || null;
     game.player.combat.aim = 0;
+    return true;
   }
 
   toggle(game) {
     const combat = game.player.combat;
     combat.enabled = !combat.enabled;
-    if (combat.enabled && !this.target(game)) {
+    if (combat.enabled && !this.target(game) && itemDefinition(activeWeapon(game.player))?.weaponKind === "firearm") {
       const nearby = game.nearestZombie(7);
       if (nearby && game.world.hasLineOfSight(game.player, nearby)) this.selectTarget(game, nearby);
     }
     if (!combat.enabled) this.end(game);
     else {
       combat.hadPursuit = false; combat.waitingForTarget = !this.target(game);
-      if (game.player.navigation?.source === "manual") game.clearNavigation?.();
     }
     game.ui.showMessage(combat.enabled ? (this.target(game) ? "Kampfmodus · Ziel erfasst" : "Kampfmodus · Ziel antippen") : "Kampfmodus beendet", 1.5);
     game.sound("equip");
@@ -68,57 +71,52 @@ export class CombatSystem {
       combat.targetId = null;
       if (game.renderer.selectedId === targetId) game.renderer.selectedId = null;
     }
-    if (game.player.navigation?.source === "combat") game.clearNavigation?.();
   }
 
   update(game, delta) {
     const player = game.player;
     const combat = player.combat;
+    const weapon = activeWeapon(player);
+    const stats = weaponStats(weapon);
     combat.attackCooldown = combat.triggerHeld ? combat.attackCooldown - delta : Math.max(0, combat.attackCooldown - delta);
     combat.attackTimer = Math.max(0, combat.attackTimer - delta);
-    if (combat.meleeAttack) combat.meleeAttack.elapsed = Math.min(combat.meleeAttack.duration, combat.meleeAttack.elapsed + delta);
-    combat.recoil = Math.max(0, combat.recoil - delta * (weaponStats(activeWeapon(player))?.recoilRecovery || 1.5));
+    combat.recoil = Math.max(0, combat.recoil - delta * (stats?.recoilRecovery || 1.5));
     if(combat.shotImpulse)combat.shotImpulse.age+=delta;
-    if(updateReload(game,delta)){this.stopFiring(game);combat.aim=0;return;}
+    if(updateReload(game,delta)){this.stopFiring(game);cancelMelee(combat);combat.aim=0;return;}
 
     const manualMovement = game.player.navigation?.source === "manual"
       && (game.player.navigation.path.length || player.moving || game.player.navigation.manualUntil > game.elapsed);
-    if (combat.triggerHeld && (manualMovement || player.moving || game.paused || player.dead || game.ui?.hasBlockingPanel?.()
-      || activeWeapon(player)?.id !== combat.triggerWeaponId || combat.targetId !== combat.triggerTargetId)) this.stopFiring(game);
+    const blocked = player.dead || game.dead || game.paused || game.ui?.hasBlockingPanel?.() || player.stealthState?.execution;
+    if (combat.triggerHeld && (manualMovement || player.moving || blocked
+      || weapon?.id !== combat.triggerWeaponId || combat.targetId !== combat.triggerTargetId)) this.stopFiring(game);
+    const target = this.target(game);
     const pursuit = game.zombies.some(z => !z.removed && (z.state === "chase" || z.sightMemory?.visible));
     if (combat.enabled && pursuit) combat.hadPursuit = true;
-    if (combat.enabled && ((!this.target(game) && !combat.waitingForTarget) || (combat.hadPursuit && !pursuit))) this.end(game);
-    const attack = combat.meleeAttack;
-    const interrupted = manualMovement || player.running || player.dead || game.dead || game.paused || game.ui?.hasBlockingPanel?.()
-      || !combat.enabled || (attack && (attack.weaponId !== (activeWeapon(player)?.id ?? null) || attack.targetId !== combat.targetId));
+    if (combat.enabled && ((!target && !combat.waitingForTarget) || (combat.hadPursuit && !pursuit))) this.end(game);
+    const attack = this.activeMelee(game);
+    const order = combat.meleeOrder;
+    const committed = attack || (combat.retreat && combat.meleeAttack);
+    const interrupted = blocked || !combat.enabled
+      || (order && (!matchesMelee(order, target, weapon) || player.running))
+      || (committed && (!matchesMelee(committed, target, weapon) || (player.running && !committed.direction)));
     if (interrupted) {
       cancelMelee(combat);
+    } else if (attack) {
+      this.advanceMelee(game, attack);
     }
 
-    if (combat.pendingAttack > 0) {
-      combat.pendingAttack -= delta;
-      while (combat.pendingTargetId && combat.pendingAttack <= 0) this.resolveMelee(game);
+    // manualUntil only delays firearm aim. A melee swing can start while closing.
+    if (combat.meleeOrder && target && !this.activeMelee(game)) {
+      this.strike(game, { target, weapon, definition: itemDefinition(weapon), stats });
     }
-
-    const target = this.target(game);
-    if (!combat.enabled || !target || manualMovement || game.paused || player.dead || game.dead || game.ui?.hasBlockingPanel?.() || player.stealthState?.execution) {
+    if (!combat.enabled || !target || manualMovement || blocked) {
       this.stopFiring(game);
       combat.aim = Math.max(0, combat.aim - delta * 1.7);
       return;
     }
 
-    const weapon = activeWeapon(player);
-    const definition = itemDefinition(weapon);
-    const stats = weaponStats(weapon);
-    if (!weapon || definition?.weaponKind === "melee") {
+    if (stats?.weaponKind !== "firearm") {
       combat.aim = 0;
-      if (player.running) return;
-      const range = stats?.range || 0.88;
-      const d = distance(player, target);
-      if (d > range + 0.1) game.approachCombatTarget(target, range);
-      if (d <= range + 0.12 && combat.attackCooldown <= 0 && combat.pendingAttack <= 0) {
-        this.beginMelee(game, target, weapon, stats);
-      }
       return;
     }
 
@@ -157,67 +155,178 @@ export class CombatSystem {
     cancelMelee(game.player.combat);
   }
 
-  beginMelee(game, target, weapon, stats) {
-    const combat = game.player.combat;
-    combat.attackCooldown = stats?.cooldown || 1.2;
-    combat.attackTimer = 0.32;
-    const previous = combat.meleeAttack, weaponId = weapon?.id ?? null;
-    const variant = previous?.weaponId === weaponId ? previous.variant + 1 : 1;
-    const profile = meleeAttack(weapon?.type ?? 'unarmed', variant);
-    combat.meleeAttack = {
-      sequence: (previous?.sequence ?? 0) + 1, variant, weaponId, targetId: target.id,
-      clip: profile?.clip ?? 'Sword_Slash', duration: combat.attackCooldown, elapsed: 0, cancelled: false,
-    };
-    combat.pendingUnarmedStrike = weapon ? null : "jab";
-    combat.pendingAttack = profile ? profile.contact * combat.attackCooldown : .14;
-    combat.pendingTargetId = target.id;
-    combat.pendingWeaponId = weaponId;
-    game.world.emitNoise(game.player.x, game.player.y, stats?.noise || 2.7, "melee", 2.4);
-    game.player.noisePulse = Math.max(game.player.noisePulse, Math.min(1, (stats?.noise || 2.7) / 8));
-    game.sound("swing");
-    vibrate(10);
+  disengageForSprint(game) {
+    game.player.combat.meleeOrder = null;
+    this.cancelRetreat(game);
+    const attack = this.activeMelee(game);
+    if (attack && !attack.direction) this.cancelMeleeAttack(game);
   }
 
-  resolveMelee(game) {
+  meleeContext(game, target = this.target(game)) {
+    if (!game.player.combat.enabled || !target) return null;
+    const weapon = activeWeapon(game.player);
+    const definition = itemDefinition(weapon);
+    if (weapon && definition?.weaponKind !== "melee") return null;
+    return { target, weapon, definition, stats: weaponStats(weapon) };
+  }
+
+  // A persistent order names one opponent and one equipped weapon. It never
+  // creates a waypoint. Repeating the order cannot reset windup or recovery.
+  orderMelee(game, context = this.meleeContext(game)) {
+    const { player } = game;
+    if (!context || player.dead || game.dead || game.paused || game.ui?.hasBlockingPanel?.()
+        || player.running || player.navigation?.runRequested) return false;
+    game.stealth?.cancelExecution?.(game);
+    player.combat.meleeOrder = { targetId: context.target.id, weaponId: context.weapon?.id ?? null };
+    this.strike(game, context);
+    return true;
+  }
+
+  meleeWait(game, context) {
+    const { player } = game;
+    const attack = this.activeMelee(game);
+    if (attack && attack.nextContact < attack.contacts.length) return "HIEB";
+    if (player.combat.attackCooldown > CONTACT_EPSILON || attack) return "ERHOLUNG";
+    if (player.running || player.navigation?.runRequested) return "SPRINT";
+    if (player.combat.retreat || (player.moving && player.navigation?.approachingTarget !== context.target.id)) return "BEWEGUNG";
+    if (distance(player, context.target) > meleeReach(context.stats) + CONTACT_EPSILON) return "ZU WEIT";
+    if (!game.world.hasLineOfSight(player, context.target)) return "BLOCKIERT";
+    if (player.stamina < meleeCost(context.definition)) return "ERSCHÖPFT";
+    return null;
+  }
+
+  activeMelee(game) {
+    const attack = game.player.combat.meleeAttack;
+    return attack && !attack.cancelled && attack.elapsed < attack.duration ? attack : null;
+  }
+
+  nextMeleeEventAt(game) {
+    const attack = this.activeMelee(game);
+    if (!attack) return Infinity;
+    const offset = !attack.direction ? attack.lockAt
+      : attack.contacts[attack.nextContact] ?? (attack.elapsed < attack.releaseAt ? attack.releaseAt : attack.duration);
+    return attack.startedAt + offset;
+  }
+
+  strike(game, context) {
+    const reason = this.meleeWait(game, context);
+    if (reason) return { ok: false, message: reason };
+    return this.beginMelee(game, context.target, context.weapon, context.stats);
+  }
+
+  beginMelee(game, target, weapon, stats) {
+    const { player } = game, { combat } = player;
+    const definition = itemDefinition(weapon);
+    const cost = meleeCost(definition);
+    if (player.stamina < cost) return { ok: false, message: "ZU WENIG AUSDAUER" };
+    const previous = combat.meleeAttack, weaponId = weapon?.id ?? null;
+    const variant = previous?.weaponId === weaponId ? previous.variant + 1 : 1;
+    const duration = stats?.cooldown ?? 1.2;
+    const profile = meleeAttack(weapon?.type ?? 'unarmed', variant)
+      || { clip: 'Sword_Slash', contact: .14 / duration };
+    const timing = meleeTiming(profile, duration, skillValue(player, meleeSkill(definition)));
+    combat.retreat = null;
+    combat.attackCooldown = duration;
+    combat.attackTimer = timing.contacts.at(-1) + .12;
+    this.facePlayer(player, target);
+    combat.meleeAttack = {
+      ...timing,
+      sequence: (previous?.sequence ?? 0) + 1, variant, weaponId, targetId: target.id,
+      clip: profile.clip, interrupts: profile.interrupts === true,
+      startedAt: game.elapsed ?? 0, elapsed: 0, nextContact: 0,
+      direction: timing.lockAt > 0 ? null : { x: player.facingX, y: player.facingY },
+      retreatQueued: false, cancelled: false,
+    };
+    player.stamina -= cost;
+    game.world.emitNoise(player.x, player.y, stats?.noise || 2.7, "melee", 2.4);
+    player.noisePulse = Math.max(player.noisePulse, Math.min(1, (stats?.noise || 2.7) / 8));
+    game.sound("swing");
+    vibrate(10);
+    return { ok: true };
+  }
+
+  advanceMelee(game, attack) {
     const player = game.player;
-    const combat = player.combat;
-    const strike = combat.pendingUnarmedStrike;
-    const target = game.zombies.find(zombie => zombie.id === combat.pendingTargetId && !zombie.removed);
+    const target = this.target(game);
+    if (!target) return;
+    attack.elapsed = clamp(game.elapsed - attack.startedAt, 0, attack.duration);
+    if (!attack.direction) {
+      this.facePlayer(player, target);
+      if (attack.elapsed + CONTACT_EPSILON >= attack.lockAt) {
+        attack.direction = { x: player.facingX, y: player.facingY };
+      }
+    }
+    while (!attack.cancelled && attack.contacts[attack.nextContact] <= attack.elapsed + CONTACT_EPSILON) {
+      attack.nextContact++;
+      this.resolveMelee(game, target, attack);
+    }
+    if (!attack.cancelled && attack.retreatQueued && attack.elapsed + CONTACT_EPSILON >= attack.releaseAt) {
+      attack.retreatQueued = false;
+      const dx = player.x - target.x, dy = player.y - target.y;
+      const length = Math.hypot(dx, dy);
+      if (length <= CONTACT_EPSILON) return;
+      game.clearNavigation();
+      game.renderer.destination = null;
+      player.combat.retreat = { x: dx / length, y: dy / length, remaining: RETREAT_DISTANCE };
+    }
+    if (attack.elapsed + CONTACT_EPSILON >= attack.duration) attack.elapsed = attack.duration;
+  }
+
+  canRetreat(game, context = this.meleeContext(game)) {
+    return !!context && skillValue(game.player, meleeSkill(context.definition)) >= RETREAT_SKILL;
+  }
+
+  queueRetreat(game) {
+    if (!this.canRetreat(game)) return { ok: false, message: "RÜCKSCHRITT AB KAMPFSKILL 30" };
+    const attack = this.activeMelee(game);
+    if (!attack || attack.elapsed >= attack.releaseAt) return { ok: false, message: "RÜCKSCHRITT WÄHREND DES HIEBS WÄHLEN" };
+    attack.retreatQueued = true;
+    return { ok: true };
+  }
+
+  cancelRetreat(game) {
+    const { combat } = game.player;
+    combat.retreat = null;
+    if (combat.meleeAttack) combat.meleeAttack.retreatQueued = false;
+  }
+
+  // Only react to the opponent the player is actively fighting. A successful
+  // guard never moves the player or cancels an already committed swing.
+  tryGuard(game, zombie) {
+    const { player } = game;
+    const order = player.combat.meleeOrder;
+    if (!order || order.targetId !== zombie.id || player.combat.targetId !== zombie.id
+        || player.running || game.ui?.hasBlockingPanel?.()) return false;
+    const context = this.meleeContext(game, zombie);
+    if (!context || order.weaponId !== (context.weapon?.id ?? null)) return false;
+    const attack = this.activeMelee(game);
+    if (attack && game.elapsed + CONTACT_EPSILON < attack.startedAt + attack.releaseAt) return false;
+    if (!inStrikeArc(player, zombie, { x: player.facingX, y: player.facingY }, Infinity, .5)) return false;
+    const skill = skillValue(player, meleeSkill(context.definition));
+    const chance = .30 * (skill / 100) * clamp(player.stamina / 30, 0, 1) * (1 - player.pain / 100);
+    return chance > 0 && game.random() < chance;
+  }
+
+  resolveMelee(game, target, attack) {
+    const player = game.player;
     const weapon = activeWeapon(player);
-    if ((weapon?.id ?? null) !== combat.pendingWeaponId) {
-      cancelMelee(combat);
-      return;
-    }
-    if (strike === "jab" && target && !weapon) {
-      combat.pendingUnarmedStrike = "cross";
-      combat.pendingAttack += UNARMED_CONTACT.cross - UNARMED_CONTACT.jab;
-    } else {
-      clearPendingMelee(combat);
-    }
-    if (!target || (strike && weapon)) return;
     const definition = itemDefinition(weapon);
     const stats = weaponStats(weapon);
-    const range = stats?.range || 0.88;
-    if (distance(player, target) > range + 0.28 || !game.world.hasLineOfSight(player, target)) return;
-    game.stealth?.onAttack(game);
-
-    this.facePlayer(player, target);
-    const skill = skillValue(player, definition?.skill || "blunt");
-    const stealthStrike = target.state !== "chase" && behindTarget(player, target);
-    const staminaPenalty = player.stamina < 25 ? 0.14 : 0;
-    const painPenalty = player.pain * 0.0012;
-    const chance = clamp((stats?.accuracy || 0.74) + skill * 0.0018 - staminaPenalty - painPenalty + (stealthStrike ? 0.12 : 0), 0.38, 0.97);
-    const strikeShare = strike ? 0.5 : 1;
-    if (game.random() > chance) {
-      game.ui.showMessage("Verfehlt", 0.7);
-      gainSkill(player, definition?.skill || "blunt", 0.08 * strikeShare);
+    if (!inStrikeArc(player, target, attack.direction, meleeReach(stats), .5)
+        || !game.world.hasLineOfSight(player, target)) {
+      game.ui.showMessage("HIEB GEHT INS LEERE", .7);
       return;
     }
-    const variance = 0.88 + game.random() * 0.22;
-    const damage = (stats?.damage || 10) * strikeShare * variance * (1 + skill * 0.0025) * (stealthStrike ? 1.65 : 1);
-    this.damageZombie(game, target, damage, stealthStrike ? "HINTERHALT" : null);
-    player.stamina = Math.max(0, player.stamina - (definition?.staminaCost ?? (definition?.hands === 2 ? 6.5 : 3.5)) * strikeShare);
-    gainSkill(player, definition?.skill || "blunt", (stealthStrike ? 0.7 : 0.42) * strikeShare);
+    const stealthStrike = target.state !== "chase" && behindTarget(player, target);
+    const strikeShare = 1 / attack.contacts.length;
+    game.stealth?.onAttack(game);
+    if (attack.interrupts) game.zombieSystem?.interruptAttack(target);
+    const damage = (stats?.damage ?? 10) * strikeShare * (stealthStrike ? 1.65 : 1);
+    // Both punches produce a hit reaction. Only the finishing blow pushes
+    // the body, so the jab itself cannot move a valid target out of reach.
+    this.damageZombie(game, target, damage, stealthStrike ? "HINTERHALT" : null,
+      { knockback: attack.nextContact === attack.contacts.length });
+    gainSkill(player, meleeSkill(definition), (stealthStrike ? 2.8 : 2.4) * strikeShare);
     if (weapon) weapon.condition = Math.max(0, (weapon.condition ?? 100) - 0.07);
   }
 
@@ -336,7 +445,7 @@ export class CombatSystem {
     target.impactX = dx / length;
     target.impactY = dy / length;
     target.hitKick = options.silent ? 0 : 1;
-    if (!options.silent) {
+    if (!options.silent && options.knockback !== false) {
       target.x += dx / length * 0.12;
       target.y += dy / length * 0.12;
     }

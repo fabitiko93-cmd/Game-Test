@@ -12,8 +12,8 @@ export function tapWorld(game, x, y) {
   const hit = worldHit(game, x, y);
   if(hit?.kind==="choices")return;
   if (hit?.kind === "zombie") {
-    game.combat.selectTarget(game, hit.ref);
-    game.ui.showMessage(game.player.combat.enabled ? "Ziel erfasst" : "Ziel gewählt · Kampfmodus aktivieren", 1.4);
+    if (!game.combat.selectTarget(game, hit.ref)) return;
+    if (!game.player.combat.meleeOrder) game.ui.showMessage("Ziel gewählt · Doppeltipp zum Kämpfen", 1.4);
     return;
   }
   if (hit?.kind === "object") {
@@ -21,12 +21,12 @@ export function tapWorld(game, x, y) {
       game.queueInteraction(hit.ref);
       return;
     }
+    game.combat.selectTarget(game, null);
     game.renderer.selectedId = hit.id;
-    game.player.combat.targetId = null;
     game.ui.showMessage(hit.ref.name || "Objekt gewählt", 1.1);
     return;
   }
-  game.renderer.selectedId = null;
+  game.renderer.selectedId = game.player.combat.enabled ? game.player.combat.targetId : null;
   if (!game.player.combat.enabled) game.player.combat.targetId = null;
   game.setDestination(game.renderer.screenToWorld(x, y), { source: "manual" });
 }
@@ -40,8 +40,13 @@ export function doubleTapWorld(game, x, y) {
     return;
   }
   if (hit?.kind === "zombie") {
-    game.combat.selectTarget(game, hit.ref);
+    if (!game.combat.selectTarget(game, hit.ref)) return;
     if (!game.player.combat.enabled) game.combat.toggle(game);
+    const melee = game.combat.meleeContext(game);
+    if (melee) {
+      const active = game.combat.orderMelee(game, melee);
+      game.ui.showMessage(active ? "Angriff aktiv · Abstand selbst steuern" : "Erst Sprint beenden", 1.4);
+    }
     return;
   }
   game.renderer.selectedId = null;

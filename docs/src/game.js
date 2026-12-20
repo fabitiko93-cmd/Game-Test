@@ -53,7 +53,6 @@ export class Game {
     this.lastAiResult = { nearbyUndetected: false };
     this.stepTimer = 0;
     this.holdBlocked = false;
-    this.combatPathTick = 0;
     this.audio = null;
     this.random = () => this.world.random();
     this.bind();
@@ -62,9 +61,16 @@ export class Game {
 
   bind() {
     this.input.callbacks = {
-      combat: () => this.combat.toggle(this),
+      combat: () => { if (this.canAct()) this.combat.toggle(this); },
       action: () => this.primaryAction(),
       actionEnd: () => this.combat.stopFiring(this),
+      meleeMovement: () => Boolean(this.combat.meleeContext(this)),
+      retreat: () => {
+        if (!this.canAct()) return;
+        const result = this.combat.queueRetreat(this);
+        if (!result.ok) this.ui.showToast(result.message);
+        this.ui.refreshAll(this.player, this);
+      },
       fireMode: () => ItemActions.toggleFireMode(this),
       execute: command => this.executeAction(command),
       stance: () => this.toggleStance(),
@@ -77,6 +83,7 @@ export class Game {
       recenter: () => this.recenterCamera(),
       zoom: direction => {if(this.canAct())this.renderer.stepZoom(direction,this.player);},
       pause: () => this.togglePause(),
+      tapTarget: (x, y) => this.renderer.pick(x, y)?.id ?? null,
       tap: (x, y) => this.tapWorld(x, y),
       doubleTap: (x, y) => this.doubleTapWorld(x, y),
       holdStart: (x, y, options) => this.startGuidedMovement(x, y, options),
@@ -244,6 +251,18 @@ export class Game {
   }
 
   update(delta) {
+    const end = this.elapsed + delta;
+    // Split only at attack events so movement is sampled exactly at contact.
+    // When contacts coincide, the zombie's strike has priority.
+    while (this.elapsed < end) {
+      const next = Math.min(this.combat.nextMeleeEventAt(this), this.zombieSystem.nextAttackAt(this));
+      const stepEnd = next > this.elapsed ? Math.min(end, next) : end;
+      this.updateStep(stepEnd - this.elapsed);
+      if (this.dead || this.paused) break;
+    }
+  }
+
+  updateStep(delta) {
     const gameDeltaMinutes = delta * GAME.timeScale;
     this.elapsed += delta;
     this.minutes += gameDeltaMinutes;
@@ -253,6 +272,7 @@ export class Game {
     this.player.hitKick = Math.max(0, (this.player.hitKick || 0) - delta * 8);
     this.updateMovement(delta);
     this.playerVisibility.update(this.player);
+    this.zombieSystem.resolveAttacks(this);
     this.combat.update(this, delta);
     this.renderer.updateCasings?.(this,delta);
     this.stealth.update(this, delta);
@@ -322,10 +342,6 @@ export class Game {
 
   queueInteraction(object) {
     return Movement.queueInteraction(this, object);
-  }
-
-  approachCombatTarget(target, range) {
-    return Movement.approachCombatTarget(this, target, range);
   }
 
   tapWorld(x, y) {
@@ -407,6 +423,13 @@ export class Game {
     if (itemDefinition(weapon)?.weaponKind === "firearm" && this.player.combat.enabled && this.combat.target(this)) {
       const result = this.combat.beginFiring(this);
       if (!result.ok) this.ui.showToast(result.message);
+      this.ui.refreshAll(this.player, this);
+      return;
+    }
+    const melee = this.combat.meleeContext(this);
+    if (melee) {
+      if (this.player.combat.meleeOrder) this.combat.cancelMeleeAttack(this);
+      else if (!this.combat.orderMelee(this, melee)) this.ui.showToast("ERST SPRINT BEENDEN");
       this.ui.refreshAll(this.player, this);
       return;
     }
@@ -565,6 +588,11 @@ export class Game {
 
   onZombieAttack(zombie) {
     if (this.dead) return;
+    if (this.combat.tryGuard(this, zombie)) {
+      this.ui.showMessage("ABGEWEHRT", .8);
+      vibrate(12);
+      return;
+    }
     const nearby = this.zombies.filter(entry => !entry.removed && distance(entry, this.player) < 1.45).length;
     const result = inflictZombieAttack(this.player, this.minutes, this.random, clamp((nearby - 1) * 0.12, 0, 0.35));
     const dx = this.player.x - zombie.x;
