@@ -33,7 +33,6 @@ function fixture(type = 'claw_hammer', sex = 'male') {
     world: { emitNoise() {}, hasLineOfSight: () => true, blood: [] },
     renderer: { burst() {} }, ui: { showMessage() {}, setPaused() {}, hasBlockingPanel: () => false }, sound() {},
     input: { cancelPointer() {} }, save() {},
-    approachCombatTarget() {},
   };
   game.combat = new CombatSystem();
   return { game, player, target, weapon, combat: game.combat };
@@ -76,13 +75,10 @@ test('rendering and damage share the hammer and alternating knife timeline at lo
     models.prepare(player, 0);
     const hits = [], clips = [];
     let previousHp = target.hp;
-    assert.equal(combat.strike(game, combat.meleeContext(game)).ok, true);
+    assert.ok(combat.orderMelee(game, combat.meleeContext(game)));
     for (let frame = 1; frame <= Math.floor(weaponStats(weapon).cooldown * 1.9 * fps); frame++) {
       game.elapsed = frame / fps;
       combat.update(game, 1 / fps);
-      if (player.combat.meleeAttack.sequence === 1 && player.combat.attackCooldown <= 1e-7) {
-        assert.equal(combat.strike(game, combat.meleeContext(game)).ok, true);
-      }
       const entity = models.prepare(player, game.elapsed), attack = player.combat.meleeAttack;
       if (clips.at(-1) !== entity.clip) clips.push(entity.clip);
       if (target.hp !== previousHp) {
@@ -118,7 +114,7 @@ test('a pending melee hit is discarded after interruptions, weapon swaps, or los
   };
   for (const type of ['claw_hammer', 'kitchen_knife']) for (const [name, interrupt] of Object.entries(scenarios)) {
     const state = fixture(type), { game, combat, target } = state;
-    assert.equal(combat.strike(game, combat.meleeContext(game)).ok, true);
+    assert.ok(combat.orderMelee(game, combat.meleeContext(game)));
     game.elapsed = .01;
     combat.update(game, .01);
     assert.equal(game.player.combat.meleeAttack.nextContact, 0);

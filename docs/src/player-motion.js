@@ -51,6 +51,10 @@ export class PlayerMotion {
     const attackAge=time-record.attackStart,attackData=clipData(record.attackClip),crouched=player.stance==='sneak'&&!player.running;
     const gait = player.running ? 'Run' : crouched ? 'Crouch_Walk' : 'Walk';
     let clip=player.moving?gait:(crouched?'Crouch_Idle':firearm?(combat.enabled?'Idle_Gun_Pointing':'Idle_Gun'):'Idle_Neutral');
+    if(combat.enabled&&!player.moving&&!crouched){
+      if(!item)clip='Punch_Guard';
+      if(item?.type==='kitchen_knife')clip='Idle_Sword';
+    }
     if(item?.type==='claw_hammer'&&!player.moving&&!crouched)clip='Hammer_Idle';
     if(!player.moving&&!crouched&&!combat.enabled&&['revolver_44','pistol_9mm'].includes(item?.type))clip='Idle_Neutral';
     if (player.moving && delta > 0) {
@@ -74,7 +78,7 @@ export class PlayerMotion {
     }
     else if(attackData&&attackAge<attackData.duration-.1){clip=record.attackClip;progress=Math.min(1,(attackAge+.1)/attackData.duration);}
     else {
-      const data=clip==='Hammer_Idle'?{duration:1}:clipData(clip);
+      const data=clip==='Hammer_Idle'?{duration:1}:clipData(clip==='Punch_Guard'?'Idle_Neutral':clip);
       if(!player.moving&&delta>0)record.phase=modulo(record.phase+delta/data.duration);
       progress=record.phase;
     }

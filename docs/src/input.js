@@ -248,12 +248,14 @@ export class InputController {
     if (moved > TAP_GESTURE.tapTravel) return;
 
     const now = performance.now();
-    if (matchingTap(this.lastTap, point, now)) {
+    // Two nearby zombies (or a zombie and the ground) are separate taps.
+    const target = this.callbacks.tapTarget?.(point.x, point.y);
+    if (matchingTap(this.lastTap, point, now) && this.lastTap.target === target) {
       this.callbacks.doubleTap?.(point.x, point.y);
       this.lastTap.time = 0;
     } else {
       this.callbacks.tap?.(point.x, point.y);
-      this.lastTap = { time: now, x: point.x, y: point.y };
+      this.lastTap = { time: now, x: point.x, y: point.y, target };
     }
   }
 
@@ -271,6 +273,7 @@ export class InputController {
   }
 
   cancelPointer() {
+    this.lastTap.time = 0;
     const finish = this.buttonRelease; this.buttonRelease = null; this.buttonPointerId = null; finish?.();
     window.clearTimeout(this.holdTimer);
     if (this.holding) this.callbacks.holdEnd?.();

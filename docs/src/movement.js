@@ -1,6 +1,6 @@
 import { GAME, STANCES } from "./config.js";
 import { skillValue } from "./character.js";
-import { activeWeapon, itemDefinition, inventoryWeight, carryCapacity, weaponStats } from "./inventory.js";
+import { activeWeapon, inventoryWeight, carryCapacity, weaponStats } from "./inventory.js";
 import { clamp, distance } from "./util.js";
 import { findPlayerPath, pathToPlayerInteraction } from "./player-navigation.js";
 import { canInteract } from "./interaction.js";
@@ -11,7 +11,6 @@ import { CONTACT_EPSILON, meleeMobility } from "./melee-attacks.js";
 export function updateMovement(game, delta) {
   const player = game.player, navigation = player.navigation;
   const target = game.combat.target(game), weapon = activeWeapon(player);
-  if (navigation.source === "combat" && !target) game.clearNavigation();
   const keyboard = game.input.keyboardMovement();
   if (keyboard.magnitude <= 0 && navigation.source === "execution") game.stealth.updateExecution?.(game);
   if (!navigation.path.length && keyboard.magnitude <= 0 && navigation.source === "manual"
@@ -27,8 +26,6 @@ export function updateMovement(game, delta) {
     const length = Math.hypot(dx, dy) || 1;
     dx /= length; dy /= length; requestedRun = keyboard.run;
   } else {
-    const stats = itemDefinition(weapon);
-    if (target && navigation.source === "combat" && distance(player, target) <= (stats?.range || .88) + .08) game.clearNavigation();
     while (navigation.path?.length && distance(player, navigation.path[0]) < .003) {
       const next = navigation.path.shift();
       if (game.world.isWalkable(next.x, next.y, PLAYER_BODY_RADIUS)) { player.x = next.x; player.y = next.y; }
@@ -47,11 +44,8 @@ export function updateMovement(game, delta) {
   if (requestedRun && player.stamina <= 4) navigation.sprintExhausted = true;
   const sprintRequested = requestedRun && !navigation.sprintExhausted && player.stance !== "sneak" && player.stamina > 4;
   const melee = game.combat.meleeContext?.(game, target);
-  let attack = melee && game.combat.activeMelee(game);
-  if (sprintRequested && attack && !attack.direction) {
-    game.combat.cancelMeleeAttack(game);
-    attack = null;
-  }
+  if (melee && requestedRun) game.combat.disengageForSprint(game);
+  const attack = melee && game.combat.activeMelee(game);
   const canRun = sprintRequested && (!attack || attack.elapsed + CONTACT_EPSILON >= attack.releaseAt);
   const mode = player.stance === "sneak" ? "sneak" : canRun ? "run" : "walk", stance = STANCES[mode];
   const retreat = melee && player.combat.meleeAttack?.weaponId === (weapon?.id ?? null)
@@ -112,6 +106,8 @@ export function updateMovement(game, delta) {
   }
   const movedDistance = distance(previous, player);
   player.moving = movedDistance > .000001;
+  navigation.approachingTarget = melee && player.moving && distance(player, target) < distance(previous, target)
+    ? target.id : null;
   player.running = player.moving && mode === "run";
   if (player.moving) {
     if (!trackTarget) { player.facingX = dx; player.facingY = dy; }
@@ -159,6 +155,7 @@ export function moveEntity(game, entity, dx, dy, radius) {
 
 export function setDestination(game, requestedPoint, options = {}) {
   if (!game.canAct()) return false;
+  if (options.run && game.player.combat.meleeOrder) game.combat.disengageForSprint(game);
   game.combat.cancelRetreat?.(game);
   const point = game.world.clampPoint(requestedPoint);
   const navigation = game.player.navigation;
@@ -242,21 +239,4 @@ export function queueInteraction(game, object) {
   game.renderer.destination = { ...destination };
   game.renderer.destinationRun = false;
   game.ui.showMessage(`GEHE ZU: ${object.name || "OBJEKT"}`, 1.1);
-}
-
-export function approachCombatTarget(game, target, range) {
-  if ((game.player.navigation.source === "manual" && game.player.navigation.path.length)
-    || game.player.navigation.manualUntil > game.elapsed || game.player.navigation.guided) return;
-  if (game.player.navigation.source === "combat" && game.player.navigation.path.length && game.elapsed < game.combatPathTick) return;
-  if (distance(game.player, target) <= range + 0.04) return;
-  const path = findPlayerPath(game.world, game.player, target, { allowDoors: true });
-  if (!path.length) return;
-  game.player.navigation.path = path;
-  game.player.navigation.destination = path[path.length - 1];
-  game.player.navigation.interactionId = null;
-  game.player.navigation.runRequested = false;
-  game.player.navigation.guided = false;
-  game.player.navigation.source = "combat";
-  game.renderer.destination = null;
-  game.combatPathTick = game.elapsed + 0.35;
 }

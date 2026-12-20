@@ -18,6 +18,7 @@ export function serialize(game) {
   if(player.combat.reload)player.combat.attackCooldown=Math.min(player.combat.attackCooldown||0,.12);
   delete player.combat.reload;
   delete player.combat.shotImpulse;
+  delete player.combat.meleeOrder;
   delete player.combat.meleeAttack;
   delete player.combat.retreat;
   player.navigation = {

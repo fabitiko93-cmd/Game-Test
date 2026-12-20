@@ -76,6 +76,18 @@ test("normal single tap and double tap remain available after leaving camera mod
   assert.equal(taps, 1); assert.equal(doubles, 1);
 }));
 
+test("close taps must hit the same target to order an attack or a sprint", () => withInput(input => {
+  const commands = [];
+  input.callbacks.tapTarget = x => x < 310 ? "a" : x < 320 ? "b" : null;
+  input.callbacks.tap = x => commands.push(["select", x]);
+  input.callbacks.doubleTap = x => commands.push(["double", x]);
+  for (const x of [300, 312, 314, 312, 322, 323]) {
+    input.pointerDown(finger(1, x)); input.pointerUp(finger(1, x));
+  }
+  assert.deepEqual(commands, [["select", 300], ["select", 312], ["double", 314],
+    ["select", 312], ["select", 322], ["double", 323]]);
+}));
+
 test("view is player-centered, independent of camera, stance, hide and blocked sightlines", () => {
   const visibility = new PlayerVisibility(), player = { x: 10, y: 10, stance: "sneak", stealthState: { hidden: true } };
   const game = { player, playerVisibility: visibility, world: { hasLineOfSight: () => false }, renderer: { camera: { x: 999, y: 999 } } };

@@ -284,6 +284,8 @@ export class GameUI {
     const meleeAttack = game.combat.activeMelee(game);
     const readyRetreat = Boolean(meleeAttack && meleeAttack.elapsed < meleeAttack.releaseAt);
     this.el.action_button.classList.toggle("melee-ready", Boolean(melee));
+    if (melee) this.el.action_button.setAttribute("aria-pressed", String(Boolean(player.combat.meleeOrder)));
+    else this.el.action_button.removeAttribute("aria-pressed");
     this.el.retreat_button.classList.toggle("hidden", !game.combat.canRetreat(game, melee));
     this.el.retreat_button.classList.toggle("ready", readyRetreat);
     this.el.retreat_button.setAttribute("aria-pressed", String(Boolean(meleeAttack?.retreatQueued || player.combat.retreat)));
@@ -297,12 +299,10 @@ export class GameUI {
     }
     this.el.action_button.classList.remove("fire-ready");
     if (melee) {
-      const reach = melee.stats?.range ?? .88;
-      const d = Math.hypot(target.x - player.x, target.y - player.y);
-      const ready = player.combat.attackCooldown <= .000001 && d <= reach && !player.running;
-      this.el.action_button.classList.toggle("ready", ready);
-      this.el.action_button.querySelector("span").textContent = "⚔";
-      this.el.action_label.textContent = "SCHLAGEN";
+      const active = Boolean(player.combat.meleeOrder);
+      this.el.action_button.classList.toggle("ready", !active && !game.combat.meleeWait(game, melee));
+      this.el.action_button.querySelector("span").textContent = active ? "■" : "⚔";
+      this.el.action_label.textContent = active ? "STOPP" : "ANGREIFEN";
       this.el.target_label.classList.remove("show");
       return;
     }
@@ -343,7 +343,9 @@ export class GameUI {
     this.el.enemy_hp_fill.style.width = `${Math.max(0, enemy.hp / enemy.maxHp * 100)}%`;
     const weapon = activeWeapon(player);
     const firearm = itemDefinition(weapon)?.weaponKind === "firearm";
-    this.el.ammo_label.textContent = firearm ? ammoLabel(weapon) : "";
+    const melee = player.combat.meleeOrder && game.combat.meleeContext(game, enemy);
+    this.el.ammo_label.textContent = firearm ? ammoLabel(weapon)
+      : melee ? game.combat.meleeWait(game, melee) || "BEREIT" : "";
     this.el.aim_meter.classList.toggle("hidden", !firearm);
     this.el.aim_fill.style.width = `${(player.combat.aim || 0) * 100}%`;
 

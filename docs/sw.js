@@ -1,5 +1,5 @@
 // Source template. Build ID and complete asset list are generated automatically.
-const BUILD_ID = "5d52fe8a37a05167c7a3";
+const BUILD_ID = "ea3308237fa3b6582a40";
 const FILES = [
   "./assets/clothing/README.md",
   "./assets/clothing/icons-90973c06703c.svg",
@@ -307,10 +307,10 @@ const FILES = [
   "./build/assets/scorpion-icon-YGG7V2DW.svg",
   "./build/assets/usp-icon-S7RTUW46.svg",
   "./build/assets/vector-icon-DX6NJN2U.svg",
-  "./build/chunks/animation-workshop-FCWVVAOX.js",
-  "./build/chunks/chunk-R242UPDB.js",
-  "./build/main-UGWEZZPJ.js",
-  "./build/style-WR4BH2PM.css",
+  "./build/chunks/animation-workshop-H5WUJKYF.js",
+  "./build/chunks/chunk-VXXQRJS6.js",
+  "./build/main-O6WMGPXI.js",
+  "./build/style-KZVNU75A.css",
   "./index.html",
   "./manifest.webmanifest"
 ];

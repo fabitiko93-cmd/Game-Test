@@ -129,7 +129,14 @@ test("an unarmed attack plays the 1–2 on both rigs at 20 FPS and resolves each
     const leftWrist = entity.model.getObjectByName('WristL');
     const rightWrist = entity.model.getObjectByName('WristR');
     let sawJab = false, sawCross = false;
-    assert.equal(combat.strike(game, combat.meleeContext(game)).ok, true);
+    assert.equal(entity.clip, 'Punch_Guard');
+    for (const wrist of [leftWrist, rightWrist]) {
+      const offset = entity.root.worldToLocal(wrist.getWorldPosition(new Vector3()))
+        .sub(entity.root.worldToLocal(chest.getWorldPosition(new Vector3())));
+      assert.ok(offset.y > .1 && offset.z > .1, sex);
+    }
+    assert.equal(player.combat.meleeAttack, null);
+    assert.ok(combat.orderMelee(game, combat.meleeContext(game)));
     for (let frame = 1; frame < 24; frame++) {
       game.elapsed = frame * step;
       const hp = target.hp;
@@ -157,7 +164,7 @@ test("an unarmed attack plays the 1–2 on both rigs at 20 FPS and resolves each
 
     game.elapsed = 24 * step;
     combat.update(game, step);
-    assert.equal(combat.strike(game, combat.meleeContext(game)).ok, true);
+    assert.equal(player.combat.meleeAttack.sequence, 2);
     models.prepare(player, game.elapsed);
     assert.equal(entity.clip, 'Punch_OneTwo');
     assert.equal(entity.poseProgress, 0);

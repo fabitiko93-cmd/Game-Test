@@ -36,7 +36,10 @@ die Cacheliste wird aus den erzeugten Dateien und öffentlichen Assets abgeleite
 - Mit zwei Fingern ziehen: den Bildausschnitt verschieben; `◎` zentriert wieder auf die Figur.
 - Objekt oder Zombie antippen: auswählen.
 - Dasselbe Objekt erneut oder doppelt antippen: hinlaufen und benutzen.
-- Kampfmodus: Ziel auswählen und mit **SCHLAGEN** einen Nahkampfangriff auslösen. Bodentipps steuern den Abstand, gehend hält die Figur das Ziel im Blick. Doppeltippen auf den Boden bricht frühes Ausholen zum Sprint ab.
+- Mit Fäusten, Messer oder Hammer wählt ein Tipp den Gegner aus. Ein Doppeltipp auf denselben Gegner beginnt den Nahkampf. Alternativ im Kampfmodus **ANGREIFEN** oder E drücken. Der Kampfmodus allein wählt im Nahkampf kein Ziel.
+- Du steuerst Annäherung, Abstand und Rückzug. Die Figur folgt dem Gegner mit dem Blick. In Reichweite und bei freier Sicht schlägt sie im Waffentakt zu. Beim Zurückweichen oder seitlichen Ausweichen pausieren neue Hiebe. Die Zielanzeige zeigt den Grund für Wartezeiten.
+- **STOPP** oder E beendet den Angriff und lässt das Ziel ausgewählt. Ein Sprint bricht frühes Ausholen ab und beendet die Schlagfolge. Ein Zielwechsel, das Verlassen des Kampfmodus oder der Tod des Gegners beendet den Auftrag ebenfalls. Es gibt keinen automatischen Zielwechsel.
+- Zwischen den Hieben kann die Figur einen frontalen Angriff des anvisierten Gegners selbst abwehren. Die Chance steigt mit der Waffenfertigkeit und sinkt bei Schmerzen oder geringer Ausdauer. Die Figur bleibt dabei an ihrem Platz.
 - Ab Kampfskill 30 lässt sich beim Hieb **RÜCKSCHRITT** (Tastatur: Q) vormerken. Nach dem Schlag folgt ein kurzer Schritt vom Ziel weg. Ein neuer Laufbefehl hat Vorrang.
 - Schusswaffen werden im Kampfmodus über den Aktionsknopf abgefeuert.
 - Haltung wechseln: Schleichen, Gehen und Rennen verändern Tempo, Sichtbarkeit und Geräusch.
